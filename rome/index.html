@@ -28,8 +28,9 @@
 <video id="v" playsinline webkit-playsinline loop preload="auto"></video>
 <div id="msg"></div>
 <div id="start">
-  <h1>BE walks into Rome · 360</h1>
-  <p>You are standing on the road. Hold the phone up and turn with it to look around: she walks ahead of you, the forum is on your left, the legion on your right, the desert she came from behind you.</p>
+  <h1>BE walks into Rome · 360 · three versions</h1>
+  <p>Choose a version, then hold the phone up and turn with it to look around: the forum is on your left, the legion on your right, the desert she came from behind you. You can switch versions from the menu in the controls.</p>
+  <div id="films" style="display:flex;flex-direction:column;gap:8px;margin-top:4px"></div>
   <button id="go">Start</button>
   <button class="b" id="go2">Start without motion (drag to look)</button>
   <p id="note" style="font-size:13px"></p>
@@ -48,8 +49,10 @@
 // Inside a Claude page (an artifact) the browser frame gives no motion data and files are limited to 32 MB, so there the player offers dragging and the phone-size film only.
 const framed = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
 const MEDIA = [
-  {label: "Rome · phone size", src: "media/rome_phone.mp4"},
-  {label: "Rome · full 4K", src: "media/rome_4k.mp4", big: true},
+  {label: "1 · Fixed camera", src: "media/rome_phone.mp4", pick: "1 · Fixed camera: you stand on the road, she walks away"},
+  {label: "1 · Fixed camera · 4K", src: "media/rome_4k.mp4", big: true},
+  {label: "2 · Camera follows BE", src: "media/rome_follow.mp4", pick: "2 · Moving camera: you follow her from behind"},
+  {label: "3 · POV: you are BE", src: "media/rome_pov.mp4", pick: "3 · POV: you are her, walking into Rome"},
 ].filter(m => !(framed && m.big));
 const $ = id => document.getElementById(id), cv = $("c"), v = $("v"), msg = $("msg");
 const gl = cv.getContext("webgl", {antialias: false, alpha: false});
@@ -154,12 +157,15 @@ v.addEventListener("error", async () => {
   catch (e) { say("The film could not be loaded."); }
 });
 const iPhone = /iPhone|iPod/.test(navigator.userAgent), standalone = window.navigator.standalone === true;
-if (framed) { $("go2").style.display = "none"; $("gyro").style.display = "none"; document.querySelector("#start p").textContent = "You are standing on the road. Drag to look around, pinch or scroll to zoom: she walks ahead of you, the forum is on your left, the legion on your right, the desert she came from behind you."; }
+if (framed) { $("go2").style.display = "none"; $("gyro").style.display = "none"; document.querySelector("#start p").textContent = "Choose a version, then drag to look around and pinch or scroll to zoom: the forum is on your left, the legion on your right, the desert she came from behind you."; }
 if (MEDIA.length < 2) $("q").style.display = "none";
 $("note").textContent = framed ? "Inside a Claude page the phone's motion sensor is not available, so you look around by dragging." : !window.isSecureContext ? "This is the plain address: motion needs the https address, so here you drag to look."
   : iPhone && !standalone ? "iPhone: allow Motion when asked. For a picture with no browser bars, use Share > Add to Home Screen and open it from there, or turn the phone sideways." : "Allow Motion when asked. Tap the picture to show the controls.";
+let pick = 0;   // which film the start screen has selected
+MEDIA.forEach((m, i) => { if (!m.pick) return; const b = document.createElement("button"); b.className = "b" + (i === pick ? " on" : ""); b.textContent = m.pick;
+  b.onclick = () => { pick = i; [...$("films").children].forEach(c => c.classList.toggle("on", c === b)); }; $("films").appendChild(b); });
 function begin(motion) {
-  $("start").style.display = "none"; v.muted = false; load(0, false);
+  $("start").style.display = "none"; v.muted = false; $("q").value = pick; load(pick, false);
   v.play().catch(() => { v.muted = true; $("snd").textContent = "Sound off"; v.play().catch(() => {}); });
   if (motion) setGyro(true);            // must be asked inside this tap
   goFull(); showBar(); clearTimeout(barTimer); barTimer = setTimeout(() => $("bar").classList.add("hide"), 2500);
