@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex,nofollow">
+<title>BE in Rome · 360</title>
+<style>
+  html,body{margin:0;height:100%;background:#0c0b0a;color:#f1ece4;font:15px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  video{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(12,11,10,.82);text-align:center;padding:24px;z-index:5}
+  #start h1{font-size:22px;font-weight:600;margin:0}
+  #start p{margin:0;max-width:30em;color:#cfc6b8}
+  #go2{margin-top:2px}
+  #go{font:inherit;font-size:17px;font-weight:600;color:#191613;background:#e9d9bd;border:0;border-radius:999px;padding:13px 30px;margin-top:6px}
+  #bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;background:linear-gradient(transparent,rgba(0,0,0,.55));z-index:4;transition:opacity .3s}
+  #bar.hide{opacity:0;pointer-events:none}
+  button.b,select.b{font:inherit;font-size:14px;color:#f1ece4;background:rgba(30,27,24,.72);border:1px solid rgba(241,236,228,.28);border-radius:999px;padding:8px 14px;-webkit-appearance:none;appearance:none}
+  button.b.on{background:#e9d9bd;color:#191613;border-color:#e9d9bd}
+  #seek{flex:1 1 100%;width:100%;accent-color:#e9d9bd}
+  #msg{position:fixed;top:calc(10px + env(safe-area-inset-top));left:12px;right:12px;text-align:center;font-size:13px;color:#e9d9bd;text-shadow:0 1px 3px #000;z-index:4;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<video id="v" playsinline webkit-playsinline loop preload="auto"></video>
+<div id="msg"></div>
+<div id="start">
+  <h1>BE walks into Rome · 360</h1>
+  <p>You are standing on the road. Hold the phone up and turn with it to look around: she walks ahead of you, the forum is on your left, the legion on your right, the desert she came from behind you.</p>
+  <button id="go">Start</button>
+  <button class="b" id="go2">Start without motion (drag to look)</button>
+  <p id="note" style="font-size:13px"></p>
+</div>
+<div id="bar" class="hide">
+  <input id="seek" type="range" min="0" max="1000" value="0">
+  <button class="b" id="play">Pause</button>
+  <button class="b" id="snd">Sound on</button>
+  <button class="b" id="gyro">Move phone: off</button>
+  <button class="b" id="front">Face front</button>
+  <button class="b" id="full">Full screen</button>
+  <select class="b" id="q"></select>
+</div>
+<script>
+// Films offered by the player.
+// Inside a Claude page (an artifact) the browser frame gives no motion data and files are limited to 32 MB, so there the player offers dragging and the phone-size film only.
+const framed = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+const MEDIA = [
+  {label: "Rome · phone size", src: "media/rome_phone.mp4"},
+  {label: "Rome · full 4K", src: "media/rome_4k.mp4", big: true},
+].filter(m => !(framed && m.big));
+const $ = id => document.getElementById(id), cv = $("c"), v = $("v"), msg = $("msg");
+const gl = cv.getContext("webgl", {antialias: false, alpha: false});
+const say = (t, ms) => { msg.textContent = t; if (ms) setTimeout(() => { if (msg.textContent === t) msg.textContent = ""; }, ms); };
+if (!gl) say("This browser cannot show 3D graphics (WebGL).");
+
+// One full-screen quad; the shader turns every screen pixel into a view direction and looks it up in the 360 picture.
+const VS = "attribute vec2 p;varying vec2 q;void main(){q=p;gl_Position=vec4(p,0.,1.);}";
+const FS = "precision highp float;varying vec2 q;uniform sampler2D t;uniform mat3 R;uniform vec2 f;" +
+  "void main(){vec3 d=normalize(R*vec3(q.x*f.x,q.y*f.y,-1.));float lon=atan(d.x,-d.z);float lat=asin(clamp(d.y,-1.,1.));" +
+  "gl_FragColor=texture2D(t,vec2(lon/6.28318531+.5,.5-lat/3.14159265));}";
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(pr); gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const uR = gl.getUniformLocation(pr, "R"), uF = gl.getUniformLocation(pr, "f");
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array([12, 11, 10]));
+
+// --- 3x3 matrix helpers (row-major arrays of 9)
+const mul = (a, b) => { const o = new Array(9); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]; return o; };
+const rx = a => { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; };
+const ry = a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; };
+const rz = a => { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; };
+const E2M = [1, 0, 0, 0, 0, 1, 0, -1, 0];           // earth (east, north, up) -> picture (right, up, back)
+let yaw = 0, pitch = -0.08, fov = 78 * Math.PI / 180, gyroOn = false, dev = null, yawOff = 0;
+function deviceMatrix() {                            // phone orientation -> picture space
+  const d2r = Math.PI / 180, so = (typeof window.orientation === "number" ? window.orientation : (screen.orientation ? screen.orientation.angle : 0)) * d2r;
+  return mul(E2M, mul(mul(mul(rz(dev.alpha * d2r), rx(dev.beta * d2r)), ry(dev.gamma * d2r)), rz(-so)));
+}
+function viewMatrix() { return gyroOn && dev ? mul(ry(-yawOff), deviceMatrix()) : mul(ry(-yaw), rx(pitch)); }
+function heading(m) { return Math.atan2(-m[2], m[8]) ; }  // yaw of the forward ray (0,0,-1) after m: x = -m[2], -z = m[8]
+function faceFront() { if (gyroOn && dev) { yawOff = -heading(deviceMatrix()); } else { yaw = 0; pitch = -0.08; } }
+
+function draw() {
+  const w = cv.clientWidth, h = cv.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  gl.viewport(0, 0, cv.width, cv.height);
+  if (v.readyState >= 2 && v.videoWidth) { try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v); } catch (e) { say("This phone cannot show this size. Choose 'phone size'."); } }
+  const big = Math.tan(fov / 2), fx = w >= h ? big : big * w / h, fy = w >= h ? big * h / w : big;   // fov is across the longer side
+  const m = viewMatrix(); gl.uniformMatrix3fv(uR, false, new Float32Array([m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]])); gl.uniform2f(uF, fx, fy);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (!seeking && v.duration) $("seek").value = Math.round(v.currentTime / v.duration * 1000);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// --- look around: drag and pinch
+const pts = new Map(); let pinch0 = 0, fov0 = 0, lastTap = 0;
+let downAt = null;
+cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); downAt = [e.clientX, e.clientY, Date.now()]; if (pts.size === 2) { const a = [...pts.values()]; pinch0 = Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]); fov0 = fov; } });
+cv.addEventListener("pointermove", e => {
+  if (!pts.has(e.pointerId)) return; const p = pts.get(e.pointerId), dx = e.clientX - p[0], dy = e.clientY - p[1]; pts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pts.size === 2) { const a = [...pts.values()], d = Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]); if (pinch0) fov = Math.min(Math.max(fov0 * pinch0 / d, 0.6), 2.0); return; }
+  const k = fov / Math.max(cv.clientWidth, cv.clientHeight);
+  if (gyroOn && dev) yawOff -= dx * k; else { yaw -= dx * k; pitch = Math.min(Math.max(pitch + dy * k, -1.5), 1.5); }
+});
+const up = e => { pts.delete(e.pointerId); pinch0 = 0; if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 8 && Date.now() - downAt[2] < 400) { if ($("bar").classList.contains("hide")) showBar(); else $("bar").classList.add("hide"); } downAt = null; }; cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", e => { fov = Math.min(Math.max(fov * (1 + e.deltaY * 0.001), 0.6), 2.0); e.preventDefault(); }, {passive: false});
+
+// --- move the phone to look (needs a secure page and your permission on iPhone)
+let needFront = false;
+window.addEventListener("deviceorientation", e => { if (e.alpha == null) return; dev = {alpha: e.alpha, beta: e.beta, gamma: e.gamma}; if (needFront && gyroOn) { needFront = false; faceFront(); } });
+window.addEventListener("orientationchange", () => { if (gyroOn) needFront = false; });
+async function setGyro(on) {
+  if (on) {
+    try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== "granted") throw 0; } }
+    catch (e) { say("Motion access was not given, so drag to look. (iPhone: Settings > Safari > Motion & Orientation Access, then reload.)", 8000); on = false; }
+    if (on) { dev = null; setTimeout(() => { if (gyroOn && !dev) { setGyro(false); say(window.isSecureContext ? "This device sends no motion data. Drag to look." : "Motion needs the https address. Drag to look.", 7000); } }, 1200); }
+  }
+  gyroOn = on; needFront = on; $("gyro").classList.toggle("on", on); $("gyro").textContent = "Move phone: " + (on ? "on" : "off");
+}
+function goFull() {   // real full screen where the browser allows it (Android, iPad, desktop). iPhone Safari has no such call: there the page already fills the screen, and from the Home Screen it has no bars at all.
+  const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (f && !(document.fullscreenElement || document.webkitFullscreenElement)) { try { const r = f.call(el); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+  if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(() => {});
+}
+
+// --- controls
+let seeking = false, barTimer = 0;
+function showBar() { $("bar").classList.remove("hide"); clearTimeout(barTimer); barTimer = setTimeout(() => { if (!v.paused && !seeking) $("bar").classList.add("hide"); }, 4500); }
+MEDIA.forEach((m, i) => { const o = document.createElement("option"); o.value = i; o.textContent = m.label; $("q").appendChild(o); });
+function load(i, keep) { const t = keep ? v.currentTime : 0, wasPaused = v.paused; v.src = MEDIA[i].src; v.load(); v.addEventListener("loadedmetadata", () => { if (t && t < v.duration) v.currentTime = t; if (!wasPaused || !keep) v.play().catch(() => {}); }, {once: true}); }
+$("q").addEventListener("change", e => load(+e.target.value, true));
+$("play").onclick = () => { if (v.paused) v.play(); else v.pause(); showBar(); };
+v.addEventListener("play", () => $("play").textContent = "Pause"); v.addEventListener("pause", () => { $("play").textContent = "Play"; showBar(); });
+$("snd").onclick = () => { v.muted = !v.muted; $("snd").textContent = v.muted ? "Sound off" : "Sound on"; showBar(); };
+$("gyro").onclick = () => { setGyro(!gyroOn); showBar(); };
+$("front").onclick = () => { faceFront(); showBar(); };
+$("full").onclick = () => { if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document); else goFull(); showBar(); };
+if (!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) $("full").style.display = "none";
+$("seek").addEventListener("input", () => { seeking = true; if (v.duration) v.currentTime = $("seek").value / 1000 * v.duration; showBar(); });
+$("seek").addEventListener("change", () => { seeking = false; });
+let blobTried = "";   // if the film will not stream, fetch it whole and play it from memory
+v.addEventListener("error", async () => {
+  const src = MEDIA[+$("q").value || 0].src;
+  if (blobTried === src) { say("The film could not be loaded."); return; }
+  blobTried = src; say("Loading the film…");
+  try { const r = await fetch(src); if (!r.ok) throw 0; const u = URL.createObjectURL(await r.blob()); v.src = u; v.load(); await v.play().catch(() => {}); say("Tap the picture, then Play, if it does not start.", 5000); }
+  catch (e) { say("The film could not be loaded."); }
+});
+const iPhone = /iPhone|iPod/.test(navigator.userAgent), standalone = window.navigator.standalone === true;
+if (framed) { $("go2").style.display = "none"; $("gyro").style.display = "none"; document.querySelector("#start p").textContent = "You are standing on the road. Drag to look around, pinch or scroll to zoom: she walks ahead of you, the forum is on your left, the legion on your right, the desert she came from behind you."; }
+if (MEDIA.length < 2) $("q").style.display = "none";
+$("note").textContent = framed ? "Inside a Claude page the phone's motion sensor is not available, so you look around by dragging." : !window.isSecureContext ? "This is the plain address: motion needs the https address, so here you drag to look."
+  : iPhone && !standalone ? "iPhone: allow Motion when asked. For a picture with no browser bars, use Share > Add to Home Screen and open it from there, or turn the phone sideways." : "Allow Motion when asked. Tap the picture to show the controls.";
+function begin(motion) {
+  $("start").style.display = "none"; v.muted = false; load(0, false);
+  v.play().catch(() => { v.muted = true; $("snd").textContent = "Sound off"; v.play().catch(() => {}); });
+  if (motion) setGyro(true);            // must be asked inside this tap
+  goFull(); showBar(); clearTimeout(barTimer); barTimer = setTimeout(() => $("bar").classList.add("hide"), 2500);
+}
+$("go").onclick = () => begin(!framed); $("go2").onclick = () => begin(false);
+</script>
+</body>
+</html>
